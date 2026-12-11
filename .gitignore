@@ -1,0 +1,13 @@
+# Rust
+/target/
+
+# 本地测试产物（不入库）
+/sample_1000/
+/test.png
+/anim.gif
+/test_avif.avif
+/*.log
+/_*.png
+
+# 会话/工具
+/.claude/
