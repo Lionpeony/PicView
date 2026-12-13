@@ -1,4 +1,7 @@
-//! 配置：TOML，存 %APPDATA%\PicView\config.toml。
+//! 配置：TOML 持久化。
+//! - Windows: `%APPDATA%\PicView\config.toml` / `%LOCALAPPDATA%\PicView\cache\thumbs`
+//! - macOS: `~/Library/Application Support/PicView/config.toml` / `~/Library/Caches/PicView/thumbs`
+//! - Linux: `$XDG_CONFIG_HOME/picview/config.toml` / `$XDG_CACHE_HOME/picview/thumbs`
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -35,21 +38,73 @@ impl Default for Config {
     }
 }
 
+fn resolve_config_path(
+    appdata: Option<PathBuf>,
+    xdg_config: Option<PathBuf>,
+    home: Option<PathBuf>,
+    os: &str,
+) -> PathBuf {
+    match os {
+        "windows" => appdata
+            .unwrap_or_else(std::env::temp_dir)
+            .join("PicView")
+            .join("config.toml"),
+        "macos" => home
+            .map(|h| h.join("Library").join("Application Support"))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("PicView")
+            .join("config.toml"),
+        _ => xdg_config
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| home.map(|h| h.join(".config")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("picview")
+            .join("config.toml"),
+    }
+}
+
+fn resolve_cache_dir(
+    local_appdata: Option<PathBuf>,
+    xdg_cache: Option<PathBuf>,
+    home: Option<PathBuf>,
+    os: &str,
+) -> PathBuf {
+    match os {
+        "windows" => local_appdata
+            .unwrap_or_else(std::env::temp_dir)
+            .join("PicView")
+            .join("cache")
+            .join("thumbs"),
+        "macos" => home
+            .map(|h| h.join("Library").join("Caches"))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("PicView")
+            .join("thumbs"),
+        _ => xdg_cache
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| home.map(|h| h.join(".cache")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("picview")
+            .join("thumbs"),
+    }
+}
+
 pub fn config_path() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("PicView")
-        .join("config.toml")
+    resolve_config_path(
+        std::env::var_os("APPDATA").map(PathBuf::from),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::consts::OS,
+    )
 }
 
 pub fn cache_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir())
-        .join("PicView")
-        .join("cache")
-        .join("thumbs")
+    resolve_cache_dir(
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::consts::OS,
+    )
 }
 
 impl Config {
@@ -115,5 +170,38 @@ mod tests {
         let loaded = Config::load_from(Path::new("F:/definitely/not/here.toml"));
         assert!(loaded.cache_enabled);
         assert_eq!(loaded.last_dir, None);
+    }
+
+    #[test]
+    fn resolves_platform_standard_paths() {
+        assert_eq!(
+            resolve_config_path(Some(PathBuf::from("C:/AppData")), None, None, "windows"),
+            PathBuf::from("C:/AppData/PicView/config.toml")
+        );
+        assert_eq!(
+            resolve_cache_dir(Some(PathBuf::from("C:/LocalAppData")), None, None, "windows"),
+            PathBuf::from("C:/LocalAppData/PicView/cache/thumbs")
+        );
+        assert_eq!(
+            resolve_config_path(None, None, Some(PathBuf::from("/Users/alice")), "macos"),
+            PathBuf::from("/Users/alice/Library/Application Support/PicView/config.toml")
+        );
+        assert_eq!(
+            resolve_cache_dir(None, None, Some(PathBuf::from("/Users/alice")), "macos"),
+            PathBuf::from("/Users/alice/Library/Caches/PicView/thumbs")
+        );
+        assert_eq!(
+            resolve_config_path(
+                None,
+                Some(PathBuf::from("/custom/cfg")),
+                Some(PathBuf::from("/home/bob")),
+                "linux"
+            ),
+            PathBuf::from("/custom/cfg/picview/config.toml")
+        );
+        assert_eq!(
+            resolve_cache_dir(None, None, Some(PathBuf::from("/home/bob")), "linux"),
+            PathBuf::from("/home/bob/.cache/picview/thumbs")
+        );
     }
 }

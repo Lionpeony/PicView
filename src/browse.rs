@@ -12,9 +12,11 @@ use eframe::egui;
 
 use crate::cache::ThumbCache;
 use crate::meta;
+use crate::raw;
 
 const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif",
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif", "cr2",
+    "nef", "arw", "dng", "orf", "rw2", "pef", "raf",
 ];
 
 pub fn is_image(path: &Path) -> bool {
@@ -127,6 +129,9 @@ fn decode_any(path: &Path, reader_err: image::ImageError) -> Result<image::Dynam
 
 /// 以放宽的内存额度解码整图（未应用 EXIF 方向）。
 fn decode_raw(path: &Path) -> Result<image::DynamicImage, String> {
+    if raw::is_raw(path) {
+        return raw::decode_preview(path);
+    }
     // image 默认 512MiB 解码额度，会误杀几十上百 MP 的巨图；放宽到 3GiB。
     // shortcut: 整图解码的瞬时内存可达数 GB；升级点：解码器级降采样（JPEG DCT scale / libjpeg-turbo）
     let mut limits = image::Limits::default();
@@ -151,9 +156,41 @@ pub fn load_native(path: &Path) -> Result<image::DynamicImage, String> {
     load_full(path)
 }
 
-/// 编辑预览用：按屏上限 1600 解码。
+/// 编辑预览默认上限（<= 4096，兼顾清晰度与实时滑块交互）。
+pub const EDIT_PREVIEW_MAX: u32 = 2048;
+
+/// 编辑预览用：优先走 Windows WIC 区域/缩放解码（≤4096），避免巨图进入编辑模式时整图解码。
 pub fn decode_preview(path: &Path) -> Result<egui::ColorImage, String> {
-    decode(path, 1600)
+    decode_preview_bounded(path, EDIT_PREVIEW_MAX)
+}
+
+/// 按指定上限（钳制至 ≤4096）解码编辑预览图（已应用 EXIF 方向）。
+pub fn decode_preview_bounded(path: &Path, max_dim: u32) -> Result<egui::ColorImage, String> {
+    let max_dim = max_dim.clamp(64, 4096);
+    if raw::is_raw(path) {
+        return decode(path, max_dim);
+    }
+    #[cfg(windows)]
+    {
+        let orient = meta::orientation(path);
+        if let Ok(img) = crate::wic::decode_region_scaled(path, None, orient, max_dim) {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            return Ok(egui::ColorImage::from_rgba_unmultiplied(
+                [w as usize, h as usize],
+                rgba.as_raw(),
+            ));
+        }
+    }
+    decode(path, max_dim)
+}
+
+/// 快捷读取图片原生尺寸（含 RAW 内嵌预览）。
+pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    if raw::is_raw(path) {
+        return raw::preview_dimensions(path);
+    }
+    image::image_dimensions(path).ok()
 }
 
 /// 基准/测试用：按缩略图尺寸解码。
@@ -172,11 +209,13 @@ fn decode(path: &Path, max_dim: u32) -> Result<egui::ColorImage, String> {
     ))
 }
 
-/// 优先走 WIC 缩放解码（JPEG 等原生 DCT 缩放，不产生整图 RGB 缓冲）；
+/// 优先走 WIC 缩放/区域解码（JPEG 原生 DCT 缩放，其余 WIC 格式分条带缩放，不产生整图 RGB 缓冲）；
 /// 失败再整图解码 + thumbnail（只分配输出缓冲）。
 fn decode_downscaled(path: &Path, max_dim: u32) -> Result<image::DynamicImage, String> {
     #[cfg(windows)]
-    if let Ok(img) = crate::wic::decode_scaled(path, max_dim) {
+    if !raw::is_raw(path)
+        && let Ok(img) = crate::wic::decode_region_scaled(path, None, 1, max_dim)
+    {
         return Ok(img);
     }
     let img = decode_raw(path)?;

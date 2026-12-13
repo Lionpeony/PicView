@@ -8,6 +8,7 @@ mod cache;
 mod config;
 mod edit;
 mod meta;
+mod raw;
 mod viewport;
 #[cfg(windows)]
 mod wic;
@@ -32,6 +33,89 @@ const GAP: f32 = 8.0;
 const THUMB_DECODE: u32 = 256;
 const THUMB_CACHE: usize = 300;
 const FULL_CACHE: usize = 3;
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(egui::IconData {
+        rgba: rgba.into_raw(),
+        width,
+        height,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LaunchOpts {
+    path: Option<PathBuf>,
+    slideshow: bool,
+    interval_secs: Option<f32>,
+    fullscreen: bool,
+    sort_key: Option<SortKey>,
+    sort_desc: Option<bool>,
+    show_help: bool,
+    show_version: bool,
+}
+
+fn parse_launch_args<I: IntoIterator<Item = String>>(args: I) -> LaunchOpts {
+    let mut opts = LaunchOpts::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-h" | "--help" => opts.show_help = true,
+            "-V" | "--version" => opts.show_version = true,
+            "--slideshow" => opts.slideshow = true,
+            "--fullscreen" => opts.fullscreen = true,
+            "--desc" => opts.sort_desc = Some(true),
+            "--asc" => opts.sort_desc = Some(false),
+            "--interval" => {
+                if let Some(v) = it.next().and_then(|s| s.parse::<f32>().ok()) {
+                    opts.interval_secs = Some(v.clamp(0.5, 30.0));
+                }
+            }
+            "--sort" => {
+                if let Some(v) = it.next() {
+                    opts.sort_key = Some(SortKey::parse(&v.to_ascii_lowercase()));
+                }
+            }
+            s if s.starts_with("--interval=") => {
+                if let Ok(v) = s["--interval=".len()..].parse::<f32>() {
+                    opts.interval_secs = Some(v.clamp(0.5, 30.0));
+                }
+            }
+            s if s.starts_with("--sort=") => {
+                opts.sort_key = Some(SortKey::parse(&s["--sort=".len()..].to_ascii_lowercase()));
+            }
+            s if !s.starts_with('-') && opts.path.is_none() => {
+                opts.path = Some(PathBuf::from(s));
+            }
+            _ => {}
+        }
+    }
+    opts
+}
+
+fn print_help() {
+    println!(
+        "PicView {} — 轻量、高速、纯本地 Rust 桌面图片阅读器\n\
+用法:\n  picview [选项] [图片或文件夹路径]\n\n\
+浏览选项:\n  \
+  --slideshow             启动后自动开始幻灯片播放\n  \
+  --interval <秒>         幻灯片间隔（0.5–30.0，默认读取配置）\n  \
+  --fullscreen            启动时全屏显示\n  \
+  --sort <name|size|date> 指定目录排序字段\n  \
+  --asc / --desc          指定升序或降序\n  \
+  -V, --version           显示版本号\n  \
+  -h, --help              显示此帮助\n\n\
+工具命令:\n  \
+  --bench <目录>          缩略图解码吞吐基准\n  \
+  --benchregion <图片>    WIC 区域解码耗时基准（Windows）\n  \
+  --benchscale <图片> [长边]  WIC 缩放解码耗时基准（Windows）\n  \
+  --register / --unregister   注册或撤销 Windows 文件关联",
+        env!("CARGO_PKG_VERSION")
+    );
+}
 
 fn main() -> eframe::Result<()> {
     if let Some(flag) = std::env::args().nth(1)
@@ -142,32 +226,52 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let launch = parse_launch_args(std::env::args().skip(1));
+    if launch.show_help {
+        print_help();
+        return Ok(());
+    }
+    if launch.show_version {
+        println!("PicView {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     let win = Config::load()
         .window_size
         .map(|[w, h]| [w.max(480.0), h.max(360.0)])
         .unwrap_or([1400.0, 900.0]);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(win)
+        .with_title("PicView");
+    if launch.fullscreen {
+        viewport = viewport.with_fullscreen(true);
+    }
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(win)
-            .with_title("PicView"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "PicView",
         options,
-        Box::new(|cc| Ok(Box::new(PicViewer::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(PicViewer::new(cc, launch)))),
     )
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct RegionJob {
     serial: u64,
     path: PathBuf,
     rect: [u32; 4],
+    orientation: u32,
     tw: u32,
     th: u32,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct RegionDone {
     serial: u64,
     rect: [u32; 4],
@@ -190,17 +294,14 @@ fn spawn_region_worker(
             }
             let image = match &dec {
                 None => Err("区域解码器不可用".to_owned()),
-                Some((_, d)) => {
-                    let [x, y, w, h] = job.rect;
-                    d.copy_region(x, y, w, h)
-                        .map(|region| {
-                            let out = image::imageops::thumbnail(&region, job.tw, job.th);
-                            egui::ColorImage::from_rgba_unmultiplied(
-                                [job.tw as usize, job.th as usize],
-                                out.as_raw(),
-                            )
-                        })
-                }
+                Some((_, d)) => d
+                    .decode_viewport_region(job.rect, job.orientation, job.tw, job.th)
+                    .map(|out| {
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [job.tw as usize, job.th as usize],
+                            out.as_raw(),
+                        )
+                    }),
             };
             if tx
                 .send(RegionDone {
@@ -267,12 +368,21 @@ struct PicViewer {
 }
 
 impl PicViewer {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(_cc: &eframe::CreationContext<'_>, launch: LaunchOpts) -> Self {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get().saturating_sub(1))
             .unwrap_or(1)
             .clamp(1, 8);
-        let cfg = Config::load();
+        let mut cfg = Config::load();
+        if let Some(secs) = launch.interval_secs {
+            cfg.slide_interval_secs = secs;
+        }
+        if let Some(k) = launch.sort_key {
+            cfg.sort_key = k.as_str().to_owned();
+        }
+        if let Some(desc) = launch.sort_desc {
+            cfg.sort_desc = desc;
+        }
         let cache_limit = cfg.cache_limit_mb.saturating_mul(1024 * 1024);
         let cache = Arc::new(ThumbCache::new(config::cache_dir(), cfg.cache_enabled));
         {
@@ -337,8 +447,7 @@ impl PicViewer {
             cfg,
             error: None,
         };
-        if let Some(arg) = std::env::args().nth(1) {
-            let p = PathBuf::from(arg);
+        if let Some(p) = launch.path {
             if p.is_dir() {
                 app.open_dir(p);
             } else if p.is_file() && browse::is_image(&p) {
@@ -348,6 +457,11 @@ impl PicViewer {
             && dir.is_dir()
         {
             app.open_dir(dir);
+        }
+        app.fullscreen = launch.fullscreen;
+        if launch.slideshow && !app.files.is_empty() {
+            app.slideshow = true;
+            app.slide_elapsed = 0.0;
         }
         app
     }
@@ -435,19 +549,27 @@ impl PicViewer {
             return;
         };
         let result = (|| -> Result<String, String> {
-            let img = browse::load_full(src)?;
-            let baked = edit::apply_full(img, &self.edit, self.rotation);
-            let ext = out
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .unwrap_or_default();
-            if matches!(ext.as_str(), "jpg" | "jpeg") {
-                image::DynamicImage::ImageRgb8(baked.to_rgb8())
-                    .save(&out)
-                    .map_err(|e| format!("保存失败: {e}"))?;
-            } else {
-                baked.save(&out).map_err(|e| format!("保存失败: {e}"))?;
+            #[cfg(windows)]
+            let streamed =
+                wic::save_edited_streaming(src, &out, &self.edit, self.rotation).is_ok();
+            #[cfg(not(windows))]
+            let streamed = false;
+
+            if !streamed {
+                let img = browse::load_full(src)?;
+                let baked = edit::apply_full(img, &self.edit, self.rotation);
+                let ext = out
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if matches!(ext.as_str(), "jpg" | "jpeg") {
+                    image::DynamicImage::ImageRgb8(baked.to_rgb8())
+                        .save(&out)
+                        .map_err(|e| format!("保存失败: {e}"))?;
+                } else {
+                    baked.save(&out).map_err(|e| format!("保存失败: {e}"))?;
+                }
             }
             Ok(out
                 .file_name()
@@ -585,7 +707,10 @@ impl PicViewer {
             let picked = dialog
                 .add_filter(
                     "图片",
-                    &["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff"],
+                    &[
+                        "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic",
+                        "heif", "cr2", "nef", "arw", "dng", "orf", "rw2", "pef", "raf",
+                    ],
                 )
                 .pick_file();
             if let Some(p) = picked {
@@ -857,7 +982,7 @@ impl eframe::App for PicViewer {
             && let Some(path) = self.files.get(sel)
         {
             if self.info.as_ref().map(|(i, _)| *i) != Some(sel) {
-                let (mut w, mut h) = image::image_dimensions(path).unwrap_or((0, 0));
+                let (mut w, mut h) = browse::image_dimensions(path).unwrap_or((0, 0));
                 if meta::orientation(path) >= 5 {
                     std::mem::swap(&mut w, &mut h);
                 }
@@ -1024,7 +1149,7 @@ impl eframe::App for PicViewer {
                     return;
                 };
 
-                // 编辑预览：按需解码（≤1600）并渲染参数
+                // 编辑预览：优先 WIC 区域/缩放解码（≤4096，默认 2048）并渲染参数
                 if self.editing {
                     if self.preview_src.as_ref().map(|(i, _)| *i) != Some(sel) {
                         self.preview_src = self
@@ -1063,7 +1188,7 @@ impl eframe::App for PicViewer {
                     let sel_target = self
                         .files
                         .get(sel)
-                        .and_then(|p| image::image_dimensions(p).ok())
+                        .and_then(|p| browse::image_dimensions(p))
                         .map(|(w, h)| {
                             let native = w.max(h) as u32;
                             // 超纹理上限的巨图：首屏只要屏尺寸（WIC 会取 1/2、1/4 档），放大靠区域解码
@@ -1188,17 +1313,16 @@ impl eframe::App for PicViewer {
                 let rot = if self.editing { 0 } else { self.rotation };
 
                 // 几何基准优先用原生尺寸：高清纹理与视口渲染之间切换无跳变
+                let sel_orient = self
+                    .files
+                    .get(sel)
+                    .map(|p| meta::orientation(p))
+                    .unwrap_or(1);
                 let native = if !self.editing && !is_gif && rot == 0 {
                     self.files
                         .get(sel)
-                        .and_then(|p| image::image_dimensions(p).ok())
-                        .map(|(w, h)| {
-                            if meta::orientation(&self.files[sel]) >= 5 {
-                                (h, w)
-                            } else {
-                                (w, h)
-                            }
-                        })
+                        .and_then(|p| browse::image_dimensions(p))
+                        .map(|(w, h)| meta::oriented_dims(w, h, sel_orient))
                 } else {
                     None
                 };
@@ -1305,7 +1429,7 @@ impl eframe::App for PicViewer {
                                     sel_rect.width() / image_rect.width(),
                                     sel_rect.height() / image_rect.height(),
                                 ];
-                                let src_rect = edit::disp_to_src(rot, rel);
+                                let src_rect = edit::disp_to_src(self.rotation, rel);
                                 self.push_undo();
                                 self.edit.crop =
                                     Some(edit::compose(self.edit.crop, src_rect));
@@ -1335,10 +1459,10 @@ impl eframe::App for PicViewer {
                     let tw = ((rect.width() * ppp).ceil() as u32).clamp(64, 4096);
                     let th = ((rect.height() * ppp).ceil() as u32).clamp(64, 4096);
 
-                    // 优先：WIC 区域解码（后台线程），只解可见矩形，内存与 Photos 同级
+                    // 优先：WIC 区域解码（后台线程，支持 EXIF 方向映射），只解可见矩形，内存与 Photos 同级
                     #[cfg(windows)]
                     let used_region = {
-                        if meta::orientation(&self.files[sel]) != 1 || self.region_unavailable {
+                        if self.region_unavailable {
                             false
                         } else {
                             let (nw, nh) = native
@@ -1370,6 +1494,7 @@ impl eframe::App for PicViewer {
                                                 serial,
                                                 path: self.files[sel].clone(),
                                                 rect: [x, y, w, h],
+                                                orientation: sel_orient,
                                                 tw,
                                                 th,
                                             })
@@ -1629,5 +1754,40 @@ mod tests {
         assert!(
             visible_src_rect(canvas, egui::pos2(-5000.0, 0.0), 1.0, 1000.0, 1000.0, 0.0).is_none()
         );
+    }
+
+    #[test]
+    fn app_icon_decodes_valid_rgba() {
+        let icon = load_app_icon().expect("内嵌应用图标应能正确解码");
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+    }
+
+    #[test]
+    fn parse_launch_args_handles_flags_and_path_in_any_order() {
+        let opts = parse_launch_args(
+            [
+                "--slideshow",
+                "--interval",
+                "4.5",
+                "--fullscreen",
+                "--sort=date",
+                "--desc",
+                "D:/photos",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        assert!(opts.slideshow);
+        assert_eq!(opts.interval_secs, Some(4.5));
+        assert!(opts.fullscreen);
+        assert_eq!(opts.sort_key, Some(SortKey::Date));
+        assert_eq!(opts.sort_desc, Some(true));
+        assert_eq!(opts.path, Some(PathBuf::from("D:/photos")));
+
+        let help = parse_launch_args(["-h"].into_iter().map(String::from));
+        assert!(help.show_help);
+        let ver = parse_launch_args(["--version"].into_iter().map(String::from));
+        assert!(ver.show_version);
     }
 }

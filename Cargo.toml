@@ -1,7 +1,13 @@
 [package]
 name = "picview"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Lightweight, fast, pure-local Rust desktop image viewer"
+repository = "https://github.com/Lionpeony/PicView"
+readme = "README.md"
+keywords = ["image", "viewer", "egui", "wgpu", "desktop"]
+categories = ["multimedia::images", "gui"]
 
 [dependencies]
 crossbeam-channel = "0.5.17"
@@ -15,5 +21,5 @@ toml = "1.2.3"
 
 # Windows 专属（WIC 解码、文件关联）；其他平台不编译
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Foundation"] }
 winreg = "0.56.0"

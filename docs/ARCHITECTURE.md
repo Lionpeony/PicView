@@ -20,8 +20,9 @@
 | 视口数学 | `src/viewport.rs` | 光标锚点缩放、适应窗口、1:1（纯函数 + 单测） |
 | 目录与解码池 | `src/browse.rs` | 扫描/排序、统一解码入口、线程池（有界队列+取消+大任务串行锁）、纹理 LRU |
 | 磁盘缓存 | `src/cache.rs` | 缩略图 JPEG 缓存，键=路径+大小+mtime，容量配额清除 |
-| 平台解码 | `src/wic.rs` | Windows WIC：HEIC/AVIF 全图解码、**缩放解码**（首屏/缩略图，原生 DCT 缩放）、原生分辨率**区域解码** |
-| EXIF | `src/meta.rs` | 方向解析与像素变换、信息面板摘要 |
+| 平台解码 | `src/wic.rs` | Windows WIC：HEIC/AVIF 解码、**缩放/分条带区域解码**（首屏/缩略图/编辑预览）、**EXIF 方向映射区域放大**、**流式条带另存为（JPEG/PNG）** |
+| RAW 预览 | `src/raw.rs` | 纯 Rust 提取 CR2/NEF/ARW/DNG/ORF/RW2/PEF/RAF 最大内嵌 JPEG 预览（TIFF/IFD 跳转 + 结构化回退扫描） |
+| EXIF | `src/meta.rs` | 方向解析、像素变换、1..=8 方向矩形逆映射与信息面板摘要（含 RAW） |
 | 动图 | `src/anim.rs` | GIF 帧合成（含 Previous 还原）与播放时序 |
 | 编辑 | `src/edit.rs` | 非破坏参数（裁剪/亮度/对比度）、预览与全分辨率烘焙 |
 | 配置 | `src/config.rs` | TOML 持久化（目录/排序/缩放模式/背景/缓存上限/窗口尺寸/幻灯片） |
@@ -61,7 +62,7 @@
 | AVIF/HEIC | ✅ WIC | ❌ P1 | ❌ P1 |
 | 区域解码大图 | ✅ | ❌ 回退整图缓冲 | ❌ 回退整图缓冲 |
 | 文件关联/安装 | ✅ | 未实现 | 未实现 |
-| 配置/缓存路径 | `%APPDATA%`/`%LOCALAPPDATA%` | 回落临时目录（P1 接 `~/Library`） | 回落临时目录（P1 接 XDG） |
+| 配置/缓存路径 | `%APPDATA%`/`%LOCALAPPDATA%` | `~/Library/Application Support` / `~/Library/Caches` | `$XDG_CONFIG_HOME` / `$XDG_CACHE_HOME` |
 
 ## 7. 许可与合规风险
 
@@ -72,8 +73,11 @@
 ## 8. 目录结构
 
 ```
-src/{main,viewport,browse,cache,wic,meta,anim,edit,config,assoc}.rs
-docs/{REQUIREMENTS,ARCHITECTURE,P0_ACCEPTANCE}.md
+src/{main,viewport,browse,cache,wic,raw,meta,anim,edit,config,assoc}.rs
+assets/{icon.png,icon.ico}
+.github/workflows/{ci.yml,release.yml}
+docs/{REQUIREMENTS,ARCHITECTURE,P0_ACCEPTANCE,RELEASE_PLAN}.md
+LICENSE-MIT / LICENSE-APACHE
 run.bat / install.bat / uninstall.bat   # Windows 辅助脚本
 ```
 

@@ -97,6 +97,39 @@ pub fn rotate_color_image(img: egui::ColorImage, k: u8) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([nw, nh], &buf)
 }
 
+/// 将用户顺时针 90°×k 旋转映射为等价 EXIF 方向（1..8）。
+pub fn rotation_to_exif(k: u8) -> u32 {
+    match k % 4 {
+        1 => 6,
+        2 => 3,
+        3 => 8,
+        _ => 1,
+    }
+}
+
+/// 就地对 RGBA 像素块应用亮度/对比度查找表。
+pub fn apply_lut_rgba(rgba: &mut image::RgbaImage, brightness: f32, contrast: f32) {
+    if brightness.abs() < 1e-4 && (contrast - 1.0).abs() < 1e-4 {
+        return;
+    }
+    let t = lut(brightness, contrast);
+    for p in rgba.pixels_mut() {
+        p.0[0] = t[p.0[0] as usize];
+        p.0[1] = t[p.0[1] as usize];
+        p.0[2] = t[p.0[2] as usize];
+    }
+}
+
+/// 对图像应用顺时针 90°×k 旋转。
+pub fn apply_rotation(img: image::DynamicImage, k: u8) -> image::DynamicImage {
+    match k % 4 {
+        1 => img.rotate90(),
+        2 => img.rotate180(),
+        3 => img.rotate270(),
+        _ => img,
+    }
+}
+
 /// 全分辨率烘焙：裁剪 → LUT → 旋转，供另存为使用。
 pub fn apply_full(
     img: image::DynamicImage,
@@ -113,20 +146,9 @@ pub fn apply_full(
         }
         None => img,
     };
-    let t = lut(st.brightness, st.contrast);
     let mut rgba = img.to_rgba8();
-    for p in rgba.pixels_mut() {
-        p.0[0] = t[p.0[0] as usize];
-        p.0[1] = t[p.0[1] as usize];
-        p.0[2] = t[p.0[2] as usize];
-    }
-    let img = image::DynamicImage::ImageRgba8(rgba);
-    match rotation % 4 {
-        1 => img.rotate90(),
-        2 => img.rotate180(),
-        3 => img.rotate270(),
-        _ => img,
-    }
+    apply_lut_rgba(&mut rgba, st.brightness, st.contrast);
+    apply_rotation(image::DynamicImage::ImageRgba8(rgba), rotation)
 }
 
 /// 显示坐标系（已烘焙旋转）里的归一化矩形 → 源坐标系（未旋转）矩形。

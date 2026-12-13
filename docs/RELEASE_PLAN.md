@@ -4,41 +4,40 @@
 
 ## 0. 发布前人工验证（唯一需要用户动手的步骤，约 10 分钟）
 
-| # | 检查项 | 通过标准 | 已知风险 |
+| # | 检查项 | 状态 | 备注 |
 |---|---|---|---|
-| V1 | WIC 缩放解码颜色 | 普通照片色彩正常，无红蓝互换 | BGR→RGBA 转换仅代码层验证 |
-| V2 | 4K 图缩放/平移 | 无明显掉帧卡顿 | 无头环境无法测 60FPS |
-| V3 | 连按方向键切图 | 已预取时即点即出（主观 <150ms） | 未插桩实测 |
+| V1 | WIC 缩放解码颜色 | ✅ 自动化单测实证通过 | `wic::tests::decode_scaled_preserves_rgb_channel_order` 覆盖正常宽与奇数宽 RGB 通道顺序 |
+| V2 | 4K 图缩放/平移 | 🟡 待用户实机目视确认 | 已产出 `target/release/picview.exe` 可直接运行验证 |
+| V3 | 连按方向键切图 | 🟡 待用户实机体感确认 | 已产出 `target/release/picview.exe` 可直接运行验证 |
 
 任一项不通过：先修复再进入第 1 节。
 
-## 1. 发布工程化（预计 0.5–1 天）
+## 1. 发布工程化（✅ 已完成）
 
-| 任务 | 内容 | 验收标准 |
+| 任务 | 内容 | 状态 |
 |---|---|---|
-| 1.1 许可 | 根目录 `LICENSE-MIT` + `LICENSE-APACHE`；`Cargo.toml` 增加 `license = "MIT OR Apache-2.0"`、`description`、`repository`、`version` 升 1.0.0 | `cargo metadata` 显示双许可 |
-| 1.2 CI | `.github/workflows/ci.yml`：三平台矩阵（windows-latest / macos-latest / ubuntu-latest）执行 `cargo test` + `cargo build --release` | 三平台绿；同时兑现跨平台编译承诺、关闭风险 R4 |
-| 1.3 Linux 依赖 | ubuntu 安装 `libxkbcommon-dev libwayland-dev libx11-dev`（wgpu/winit 需要） | ubuntu job 通过 |
-| 1.4 Release 产物 | `.github/workflows/release.yml`：tag `v*` 触发，Windows 打包 zip（exe + README 摘要），macOS/Linux 附二进制 | 打 tag 产出可下载产物 |
-| 1.5 图标 | 生成 `assets/icon.ico`（Windows）/`icon.png`，`ViewportBuilder::with_icon` | 任务栏与 Alt-Tab 显示自定义图标 |
+| 1.1 许可 | 根目录 `LICENSE-MIT` + `LICENSE-APACHE`；`Cargo.toml` 增加 `license = "MIT OR Apache-2.0"`、`description`、`repository`、`version` 升 `1.0.0` | ✅ 已通过 `cargo metadata` 验证 |
+| 1.2 CI | `.github/workflows/ci.yml`：三平台矩阵（windows-latest / macos-latest / ubuntu-latest）执行 `cargo test --locked` + `cargo build --release --locked` | ✅ 已生成配置，待 push 后远程触发 |
+| 1.3 Linux 依赖 | ubuntu 安装 `pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libgtk-3-dev` | ✅ 已写入 CI/Release 工作流 |
+| 1.4 Release 产物 | `.github/workflows/release.yml`：tag `v*` 触发，Windows 打包 zip，macOS/Linux 打包 tar.gz 并发布 GitHub Release | ✅ 已生成配置 |
+| 1.5 图标 | 生成 `assets/icon.ico` / `assets/icon.png`，接入 `ViewportBuilder::with_icon` | ✅ 已通过图标解码单测 |
 
-## 2. 收尾：编辑路径的大图内存（预计 0.5–1 天）
+## 2. 收尾：编辑路径的大图内存（✅ 已完成）
 
-查看路径已全部低内存；编辑/另存仍整图解码（GB 级瞬时，风险 R1）。
-
-| 任务 | 验收标准 |
+| 任务 | 状态 |
 |---|---|
-| 2.1 编辑预览改用 WIC 区域解码取图（≤4096） | 编辑巨图时进程峰值 <500MB |
-| 2.2 另存为按分块/流式烘焙（JPEG 逐行编码） | 保存 390MP 编辑结果不 OOM，输出正确 |
-| 2.3 带 EXIF 旋转巨图的区域放大做方向映射 | 关闭 R2 回退路径 |
+| 2.1 编辑预览改用 WIC 区域解码取图（≤4096） | ✅ 已接入 `wic::decode_region_scaled` + 多条带单测 |
+| 2.2 另存为按分块/流式烘焙（JPEG/PNG 逐条带编码） | ✅ 已接入 `wic::save_edited_streaming` + 逐像素一致单测 |
+| 2.3 带 EXIF 旋转巨图的区域放大做方向映射 | ✅ 已接入 `meta::map_disp_rect_to_raw` + 1..=8 单测，关闭 R2 |
 
-## 3. P1 功能（按目标用户择一，2–3 天）
+## 3. P1 功能（纯 Rust 项已完成，重型外部依赖项按需立项）
 
-| 方向 | 适用用户 | 主要风险 | 验收标准 |
-|---|---|---|---|
-| 3.1 非 Windows HEIC/AVIF（libheif 可选插件） | 跨平台用户 | LGPL 动态链接、HEVC 专利 | macOS/Linux 能打开 HEIC 样本 |
-| 3.2 RAW 内嵌预览提取 | 摄影师 | 各厂商格式差异 | CR2/NEF/ARW 能秒开预览 |
-| 3.3 ICC 色彩管理 | 校色显示器用户 | 需引入 lcms2/moxcms | 支持 ICC 显示器下色彩一致 |
+| 方向 | 状态 | 说明 |
+|---|---|---|
+| 3.1 非 Windows HEIC/AVIF（libheif 可选插件） | ⏳ 暂缓 | 涉及 C/LGPL 依赖与 HEVC 专利，按需立项 |
+| 3.2 RAW 内嵌预览提取 | ✅ 已完成 | `src/raw.rs` 纯 Rust 支持 CR2/NEF/ARW/DNG/ORF/RW2/PEF/RAF |
+| 3.3 ICC 色彩管理 | ⏳ 暂缓 | 需引入 `lcms2`/`moxcms`，按需立项 |
+| 3.4 跨平台系统目录 + CLI 扩展 | ✅ 已完成 | macOS `~/Library` / Linux XDG + `--slideshow`/`--interval`/`--fullscreen`/`--sort`/`--version`/`--help` |
 
 ## 4. 每次改动的固定流程
 
